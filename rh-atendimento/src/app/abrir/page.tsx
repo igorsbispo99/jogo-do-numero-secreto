@@ -1,10 +1,15 @@
 import type { Metadata } from "next";
+import { AvisoRecesso } from "@/components/AvisoRecesso";
 import { Cabecalho, Rodape } from "@/components/Cabecalho";
 import { FormularioChamado } from "@/components/FormularioChamado";
 
 export const metadata: Metadata = {
   title: "Registrar solicitação · RH Grupo TEA",
 };
+
+// A faixa de aviso depende da data de hoje, então a página é montada a cada
+// acesso em vez de ficar congelada na versão gerada no deploy.
+export const dynamic = "force-dynamic";
 
 export default function PaginaAbrirChamado() {
   return (
@@ -16,6 +21,7 @@ export default function PaginaAbrirChamado() {
           Leva menos de dois minutos. Ao final você recebe um número de protocolo por e-mail para
           acompanhar cada etapa do atendimento.
         </p>
+        <AvisoRecesso />
         <FormularioChamado />
       </main>
       <Rodape />
