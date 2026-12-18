@@ -10,6 +10,7 @@ import {
 import { assinarAnexos, lerAnexos, registrarAnexos, validarAnexos } from "@/lib/anexos";
 import { emailAvisoRh, emailChamadoAberto } from "@/lib/email";
 import { limparTentativasAntigas, registrarTentativa } from "@/lib/limite";
+import { aplicarPrevia, registrarTransicao } from "@/lib/sla/servidor";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import type { Anexo, AnexoComLink, Chamado, Mensagem } from "@/lib/tipos";
 import {
@@ -183,7 +184,7 @@ async function registrarSolicitacao(
   };
 
   const gravar = (registro: Record<string, unknown>) =>
-    supabase.from("chamados").insert(registro).select("id, protocolo").single();
+    supabase.from("chamados").insert(registro).select("id, protocolo, criado_em").single();
 
   let { data: chamado, error } = await gravar(cadastro);
 
@@ -228,6 +229,22 @@ async function registrarSolicitacao(
     descricao: "Chamado aberto pelo colaborador",
   });
 
+  // Prévia de SLA (prioridade e prazos). Se falhar, o chamado segue aberto
+  // normalmente e o RH calcula os prazos na tela do chamado.
+  await aplicarPrevia({
+    id: chamado.id,
+    protocolo: chamado.protocolo,
+    vinculo,
+    categoria: dados.categoria,
+    subcategoria: dados.subcategoria,
+    assunto,
+    dadosExtras: extras.dados,
+    descricao,
+    cpf: dados.cpf,
+    email: dados.email,
+    criadoEm: new Date(chamado.criado_em),
+  });
+
   await Promise.all([
     emailChamadoAberto({
       para: dados.email,
@@ -251,12 +268,20 @@ async function registrarSolicitacao(
 // Consultar chamado (protocolo + CPF)
 // ---------------------------------------------------------------------------
 
+/**
+ * Trava extra do acompanhamento público: prioridade, criticidade e prazos de
+ * SLA são ferramenta interna do RH. Mesmo que um registro desses seja gravado
+ * como público por engano no futuro, ele não chega ao colaborador.
+ */
+const ETAPA_INTERNA = /\bSLA\b|prioridade|criticidade|cr[ií]tic[ao]|prazo/i;
+
 async function carregarChamadoPublico(
   protocolo: string,
   cpf: string,
 ): Promise<ChamadoPublico | null> {
   const supabase = supabaseAdmin();
 
+  // Lista fechada de colunas: nada de prioridade ou SLA sai daqui.
   const { data: chamado } = await supabase
     .from("chamados")
     .select(
@@ -305,7 +330,7 @@ async function carregarChamadoPublico(
     chamado: publico as ChamadoPublico["chamado"],
     mensagens: (mensagens ?? []) as ChamadoPublico["mensagens"],
     anexos: await assinarAnexos(anexosVisiveis),
-    etapas: (etapas ?? []) as ChamadoPublico["etapas"],
+    etapas: ((etapas ?? []) as ChamadoPublico["etapas"]).filter((e) => !ETAPA_INTERNA.test(e.descricao)),
   };
 }
 
@@ -398,6 +423,9 @@ export async function responderComoColaborador(
       : chamado.status;
 
   await supabase.from("chamados").update({ status: novoStatus }).eq("id", chamado.id);
+  if (novoStatus !== chamado.status) {
+    await registrarTransicao(chamado.id, { statusAnterior: chamado.status, status: novoStatus });
+  }
 
   if (novoStatus !== chamado.status) {
     await supabase.from("chamado_eventos").insert({
